@@ -14,14 +14,13 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script>
-/* Looks for Model.rbxm, Model_diff.png and Model_nmap.png in the same folder as this file.
-   Use embed.html?name=Other to load Other.rbxm, Other_diff.png and Other_nmap.png instead. */
+
 (function () {
-  var FLIP_GREEN = false;   // set true if the bumps look inverted
+  var FLIP_GREEN = false; 
   var NORMAL_STRENGTH = 1;
   var NAME = new URLSearchParams(location.search).get('name') || 'Model';
 
-  /* ---------- RBXM parsing ---------- */
+
   const dec = b => new TextDecoder().decode(b);
   const TMP = new DataView(new ArrayBuffer(4));
   const f32 = u => { TMP.setUint32(0, ((u >>> 1) | (u << 31)) >>> 0); return TMP.getFloat32(0); };
@@ -107,14 +106,12 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
     return inst;
   }
 
-  /* ---------- viewer ---------- */
+
   const PRIMS = ['Part', 'SpawnLocation', 'Seat', 'VehicleSeat', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'FlagStand', 'SkateboardPlatform'];
-  const SEC = { 1: 1, 2: 1, 3: 0, 4: 2, 5: 3 };   // surface type -> atlas section (Glue/Weld=X, Studs, Inlet, Universal)
+  const SEC = { 1: 1, 2: 1, 3: 0, 4: 2, 5: 3 };
 
   function makeViewer(el, inst, dImg, nImg) {
     el.textContent = '';
-    el.style.position = 'relative';
-    if (el.clientHeight < 60) el.style.height = '500px';
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.setClearColor(0x000000, 0);
@@ -127,14 +124,27 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 0.9));
     const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(0.5, 1, 0.3); scene.add(sun);
     const group = new THREE.Group(); scene.add(group);
+
+    let fitInfo = null, userMoved = false;
+    const VIEW_DIR = new THREE.Vector3(0.8, 0.6, 0.8).normalize();
+    function fit() {
+      if (!fitInfo) return;
+      const half = camera.fov * Math.PI / 360;        
+      const halfH = Math.atan(Math.tan(half) * camera.aspect);
+      const dist = fitInfo.radius / Math.sin(Math.min(half, halfH)) * 1.1;
+      camera.position.copy(fitInfo.center).addScaledVector(VIEW_DIR, dist);
+      camera.near = dist / 1000; camera.far = dist * 50;
+      camera.updateProjectionMatrix();
+    }
     function resize() {
       const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return;
       renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+      if (!userMoved) fit();
     }
+    controls.addEventListener('start', () => { userMoved = true; });
     new ResizeObserver(resize).observe(el); resize();
     (function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
 
-    // shared geometries
     const G = {};
     G.box = new THREE.BoxGeometry(1, 1, 1);
     G.ball = new THREE.SphereGeometry(0.5, 24, 16);
@@ -149,7 +159,6 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
       g.computeVertexNormals(); G.wedge = g;
     })();
 
-    // atlas textures: 4 stacked sections (0 studs, 1 X, 2 inlets, 3 universal), each 2 studs wide
     const UP = { d: null, n: null, gain: 1, rows: 8 }, MC = {}, UTEX = {};
     function cropSecs(img, enc) {
       const w = img.width, h = Math.floor(img.height / 4);
@@ -169,7 +178,6 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
     if (dImg) {
       UP.d = cropSecs(dImg, THREE.sRGBEncoding);
       UP.rows = Math.max(1, Math.round(Math.floor(dImg.height / 4) / (dImg.width / 2)));
-      // normalise so the map's average brightness shows the part colour as-is
       const c = document.createElement('canvas'); c.width = c.height = 32;
       const g = c.getContext('2d'); g.drawImage(dImg, 0, 0, 32, 32);
       const a = g.getImageData(0, 0, 32, 32).data; let s = 0;
@@ -196,7 +204,6 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
           normalScale: new THREE.Vector2(NORMAL_STRENGTH, FLIP_GREEN ? -NORMAL_STRENGTH : NORMAL_STRENGTH), roughness: 0.7,
           side: THREE.DoubleSide, transparent: op < 1, opacity: op }));
       };
-      // face order: +x Right, -x Left, +y Top, -y Bottom, +z Back, -z Front. Only Studs/Inlet/Universal/Weld/Glue faces get the atlas.
       const nz = (v, d) => (v === undefined ? d : v);
       const g = (v, d, a, b) => { const sec = SEC[nz(v, d)]; return sec === undefined ? flat : f(sec, a, b); };
       return [g(p.SR, 0, s[2], s[1]), g(p.SL, 0, s[2], s[1]), g(p.Top, 3, s[0], s[2]), g(p.Bottom, 4, s[0], s[2]), g(p.SB, 0, s[0], s[1]), g(p.SF, 0, s[0], s[1])];
@@ -222,12 +229,11 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
     if (!box.isEmpty()) {
       const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3()).length() || 10;
       controls.target.copy(c);
-      camera.position.copy(c).add(new THREE.Vector3(0.8, 0.6, 0.8).normalize().multiplyScalar(s * 0.9));
-      camera.near = s / 1000; camera.far = s * 50; camera.updateProjectionMatrix();
+      fitInfo = { center: c, radius: s / 2 };
+      fit();
     }
   }
 
-  /* ---------- load the three files ---------- */
   const v = document.getElementById('v');
   function getBuf(n) {
     return fetch(n).then(r => { if (!r.ok) throw new Error(n + ' (HTTP ' + r.status + ')'); return r.arrayBuffer(); });
@@ -244,3 +250,4 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden}
 </script>
 </body>
 </html>
+
