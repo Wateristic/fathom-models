@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model viewer</title>
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+#v{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:14px system-ui,sans-serif;color:#888;text-align:center;padding:12px}
+</style>
+</head>
+<body>
+<div id="v">Loading…</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+/* Looks for Model.rbxm, Model_diff.png and Model_nmap.png in the same folder as this file.
+   Use embed.html?name=Other to load Other.rbxm, Other_diff.png and Other_nmap.png instead. */
+(function () {
+  var FLIP_GREEN = false;   // set true if the bumps look inverted
+  var NORMAL_STRENGTH = 1;
+  var NAME = new URLSearchParams(location.search).get('name') || 'Model';
+
+  /* ---------- RBXM parsing ---------- */
+  const dec = b => new TextDecoder().decode(b);
+  const TMP = new DataView(new ArrayBuffer(4));
+  const f32 = u => { TMP.setUint32(0, ((u >>> 1) | (u << 31)) >>> 0); return TMP.getFloat32(0); };
+  const zz = u => (u >>> 1) ^ -(u & 1);
+  const cum = a => { let s = 0; return a.map(v => s += v); };
+  function il(b, o, n, w) {
+    const a = new Array(n);
+    for (let i = 0; i < n; i++) { let v = 0; for (let k = 0; k < w; k++) v = v * 256 + b[o + k * n + i]; a[i] = v; }
+    return a;
+  }
+  function lz4(src, outLen) {
+    const dst = new Uint8Array(outLen); let s = 0, d = 0;
+    while (s < src.length) {
+      const t = src[s++]; let ll = t >> 4;
+      if (ll === 15) { let b; do { b = src[s++]; ll += b; } while (b === 255); }
+      for (let i = 0; i < ll; i++) dst[d++] = src[s++];
+      if (s >= src.length) break;
+      const off = src[s++] | (src[s++] << 8);
+      let ml = t & 15;
+      if (ml === 15) { let b; do { b = src[s++]; ml += b; } while (b === 255); }
+      ml += 4;
+      let p = d - off; for (let i = 0; i < ml; i++) dst[d++] = dst[p++];
+    }
+    return dst;
+  }
+  const ROT = {
+    2:[1,0,0,0,1,0,0,0,1],3:[1,0,0,0,0,-1,0,1,0],5:[1,0,0,0,-1,0,0,0,-1],6:[1,0,0,0,0,1,0,-1,0],
+    7:[0,1,0,1,0,0,0,0,-1],9:[0,0,1,1,0,0,0,1,0],10:[0,-1,0,1,0,0,0,0,1],12:[0,0,-1,1,0,0,0,-1,0],
+    13:[0,1,0,0,0,1,1,0,0],14:[0,0,-1,0,1,0,1,0,0],16:[0,-1,0,0,0,-1,1,0,0],17:[0,0,1,0,-1,0,1,0,0],
+    20:[-1,0,0,0,1,0,0,0,-1],21:[-1,0,0,0,0,1,0,1,0],23:[-1,0,0,0,-1,0,0,0,1],24:[-1,0,0,0,0,-1,0,-1,0],
+    25:[0,1,0,-1,0,0,0,0,1],27:[0,0,-1,-1,0,0,0,1,0],28:[0,-1,0,-1,0,0,0,0,-1],30:[0,0,1,-1,0,0,0,-1,0],
+    31:[0,1,0,0,0,-1,-1,0,0],32:[0,0,1,0,1,0,-1,0,0],34:[0,-1,0,0,0,1,-1,0,0],35:[0,0,-1,0,-1,0,-1,0,0]
+  };
+  const WANT = { size:'Size', Size:'Size', CFrame:'CFrame', Color3uint8:'Color', Color:'Color', Transparency:'Transparency',
+    shape:'Shape', Shape:'Shape', TopSurface:'Top', BottomSurface:'Bottom', LeftSurface:'SL', RightSurface:'SR',
+    FrontSurface:'SF', BackSurface:'SB' };
+
+  function parseRbxm(ab) {
+    const u8 = new Uint8Array(ab), dv = new DataView(ab);
+    if (dec(u8.subarray(0, 8)) !== '<roblox!') throw new Error('not a binary .rbxm file');
+    let o = 32; const classes = {}, inst = new Map();
+    while (o + 16 <= u8.length) {
+      const name = dec(u8.subarray(o, o + 4)), cl = dv.getUint32(o + 4, true), ul = dv.getUint32(o + 8, true); o += 16;
+      let data;
+      if (cl === 0) { data = u8.slice(o, o + ul); o += ul; }
+      else {
+        if (u8[o] === 0x28 && u8[o + 1] === 0xb5) throw new Error('zstd-compressed files are not supported');
+        data = lz4(u8.subarray(o, o + cl), ul); o += cl;
+      }
+      if (name === 'END\0') break;
+      const d = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (name === 'INST') {
+        const id = d.getUint32(0, true); let p = 4; const sl = d.getUint32(p, true); p += 4;
+        const cn = dec(data.subarray(p, p + sl)); p += sl; p++;
+        const n = d.getUint32(p, true); p += 4;
+        const ids = cum(il(data, p, n, 4).map(zz));
+        classes[id] = { name: cn, ids: ids };
+        ids.forEach(i => inst.set(i, { id: i, cls: cn, p: {} }));
+      } else if (name === 'PROP') {
+        const c = classes[d.getUint32(0, true)]; let p = 4; const sl = d.getUint32(p, true); p += 4;
+        const pn = dec(data.subarray(p, p + sl)); p += sl; const t = data[p++];
+        if (!c || !WANT[pn]) continue;
+        const n = c.ids.length; let v = null;
+        if (t === 4) v = il(data, p, n, 4).map(f32);
+        else if (t === 18) v = il(data, p, n, 4);
+        else if (t === 12 || t === 14) {
+          const x = il(data, p, n, 4).map(f32), y = il(data, p + 4 * n, n, 4).map(f32), z = il(data, p + 8 * n, n, 4).map(f32);
+          v = x.map((_, i) => [x[i], y[i], z[i]]);
+        } else if (t === 26) { v = []; for (let i = 0; i < n; i++) v.push([data[p + i] / 255, data[p + n + i] / 255, data[p + 2 * n + i] / 255]); }
+        else if (t === 16) {
+          const R = [];
+          for (let i = 0; i < n; i++) {
+            const r = data[p++];
+            if (r) R.push(ROT[r] || ROT[2]);
+            else { const m = []; for (let k = 0; k < 9; k++) { m.push(d.getFloat32(p, true)); p += 4; } R.push(m); }
+          }
+          const x = il(data, p, n, 4).map(f32), y = il(data, p + 4 * n, n, 4).map(f32), z = il(data, p + 8 * n, n, 4).map(f32);
+          v = R.map((m, i) => ({ m: m, t: [x[i], y[i], z[i]] }));
+        }
+        if (v) c.ids.forEach((id, i) => { inst.get(id).p[WANT[pn]] = v[i]; });
+      }
+    }
+    return inst;
+  }
+
+  /* ---------- viewer ---------- */
+  const PRIMS = ['Part', 'SpawnLocation', 'Seat', 'VehicleSeat', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'FlagStand', 'SkateboardPlatform'];
+  const SEC = { 1: 1, 2: 1, 3: 0, 4: 2, 5: 3 };   // surface type -> atlas section (Glue/Weld=X, Studs, Inlet, Universal)
+
+  function makeViewer(el, inst, dImg, nImg) {
+    el.textContent = '';
+    el.style.position = 'relative';
+    if (el.clientHeight < 60) el.style.height = '500px';
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.setClearColor(0x000000, 0);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
+    el.appendChild(renderer.domElement);
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100000);
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 0.9));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(0.5, 1, 0.3); scene.add(sun);
+    const group = new THREE.Group(); scene.add(group);
+    function resize() {
+      const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return;
+      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    }
+    new ResizeObserver(resize).observe(el); resize();
+    (function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+
+    // shared geometries
+    const G = {};
+    G.box = new THREE.BoxGeometry(1, 1, 1);
+    G.ball = new THREE.SphereGeometry(0.5, 24, 16);
+    G.cyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 28).rotateZ(Math.PI / 2);
+    (function () {
+      const L = [[-.5,-.5,-.5],[-.5,-.5,.5],[-.5,.5,.5]], R = L.map(v => [.5, v[1], v[2]]);
+      const tris = [[L[0],L[1],L[2]],[R[0],R[1],R[2]],[L[0],R[0],R[1]],[L[0],R[1],L[1]],
+        [L[1],R[1],R[2]],[L[1],R[2],L[2]],[L[0],R[0],R[2]],[L[0],R[2],L[2]]];
+      const g = new THREE.BufferGeometry();
+      const pos = []; tris.forEach(t => t.forEach(v => pos.push(v[0], v[1], v[2])));
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.computeVertexNormals(); G.wedge = g;
+    })();
+
+    // atlas textures: 4 stacked sections (0 studs, 1 X, 2 inlets, 3 universal), each 2 studs wide
+    const UP = { d: null, n: null, gain: 1, rows: 8 }, MC = {}, UTEX = {};
+    function cropSecs(img, enc) {
+      const w = img.width, h = Math.floor(img.height / 4);
+      return [0, 1, 2, 3].map(i => {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, i * h, w, h, 0, 0, w, h);
+        const t = new THREE.CanvasTexture(c); t.encoding = enc; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        return t;
+      });
+    }
+    function upTex(kind, sec, rx, ry) {
+      const k = kind + '|' + sec + '|' + rx + '|' + ry; if (UTEX[k]) return UTEX[k];
+      const t = UP[kind][sec].clone(); t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+      return (UTEX[k] = t);
+    }
+    if (dImg) {
+      UP.d = cropSecs(dImg, THREE.sRGBEncoding);
+      UP.rows = Math.max(1, Math.round(Math.floor(dImg.height / 4) / (dImg.width / 2)));
+      // normalise so the map's average brightness shows the part colour as-is
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      const g = c.getContext('2d'); g.drawImage(dImg, 0, 0, 32, 32);
+      const a = g.getImageData(0, 0, 32, 32).data; let s = 0;
+      for (let i = 0; i < a.length; i += 4) s += (Math.pow(a[i] / 255, 2.2) + Math.pow(a[i + 1] / 255, 2.2) + Math.pow(a[i + 2] / 255, 2.2)) / 3;
+      UP.gain = Math.min(8, Math.max(1, 1 / ((s / (a.length / 4)) || 1)));
+    }
+    if (nImg) {
+      UP.n = cropSecs(nImg, THREE.LinearEncoding);
+      if (!dImg) UP.rows = Math.max(1, Math.round(Math.floor(nImg.height / 4) / (nImg.width / 2)));
+    }
+
+    function surfMats(key, p, op, placeholder) {
+      const base = new THREE.Color().setRGB(p.Color ? p.Color[0] : 0.64, p.Color ? p.Color[1] : 0.64, p.Color ? p.Color[2] : 0.64).convertSRGBToLinear();
+      const fk = 'flat|' + base.toArray().join() + '|' + op;
+      const flat = MC[fk] || (MC[fk] = new THREE.MeshStandardMaterial({ color: base, roughness: 0.7, side: THREE.DoubleSide, transparent: op < 1, opacity: op }));
+      if ((!UP.d && !UP.n) || key !== 'box' || placeholder) return flat;
+      const col = base.clone().multiplyScalar(UP.d ? UP.gain : 1);
+      const s = p.Size.map(v => Math.max(Math.abs(v), 0.001)), R = UP.rows;
+      const q = v => Math.max(1 / 64, Math.round(v * 64) / 64);
+      const f = (sec, a, b) => {
+        const rx = q(a / 2), ry = q(b / R), k = [col.toArray().join(), op, sec, rx, ry].join('|');
+        return MC[k] || (MC[k] = new THREE.MeshStandardMaterial({ color: col.clone(),
+          map: UP.d ? upTex('d', sec, rx, ry) : null, normalMap: UP.n ? upTex('n', sec, rx, ry) : null,
+          normalScale: new THREE.Vector2(NORMAL_STRENGTH, FLIP_GREEN ? -NORMAL_STRENGTH : NORMAL_STRENGTH), roughness: 0.7,
+          side: THREE.DoubleSide, transparent: op < 1, opacity: op }));
+      };
+      // face order: +x Right, -x Left, +y Top, -y Bottom, +z Back, -z Front. Only Studs/Inlet/Universal/Weld/Glue faces get the atlas.
+      const nz = (v, d) => (v === undefined ? d : v);
+      const g = (v, d, a, b) => { const sec = SEC[nz(v, d)]; return sec === undefined ? flat : f(sec, a, b); };
+      return [g(p.SR, 0, s[2], s[1]), g(p.SL, 0, s[2], s[1]), g(p.Top, 3, s[0], s[2]), g(p.Bottom, 4, s[0], s[2]), g(p.SB, 0, s[0], s[1]), g(p.SF, 0, s[0], s[1])];
+    }
+
+    inst.forEach(it => {
+      const p = it.p; if (!p.CFrame || !p.Size) return;
+      const tr = p.Transparency || 0; if (tr > 0.98) return;
+      const placeholder = PRIMS.indexOf(it.cls) < 0;
+      let key = 'box';
+      if (it.cls === 'WedgePart' || it.cls === 'CornerWedgePart') key = 'wedge';
+      else if (it.cls === 'Part' || it.cls === 'SpawnLocation') key = p.Shape === 0 ? 'ball' : p.Shape === 2 ? 'cyl' : 'box';
+      const op = placeholder ? Math.min(0.6, 1 - tr) : 1 - tr;
+      const m = new THREE.Mesh(G[key], surfMats(key, p, op, placeholder));
+      const r = p.CFrame.m, t = p.CFrame.t;
+      m.matrixAutoUpdate = false;
+      m.matrix.set(r[0], r[1], r[2], t[0], r[3], r[4], r[5], t[1], r[6], r[7], r[8], t[2], 0, 0, 0, 1)
+        .multiply(new THREE.Matrix4().makeScale(Math.max(Math.abs(p.Size[0]), 0.001), Math.max(Math.abs(p.Size[1]), 0.001), Math.max(Math.abs(p.Size[2]), 0.001)));
+      group.add(m);
+    });
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(group);
+    if (!box.isEmpty()) {
+      const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3()).length() || 10;
+      controls.target.copy(c);
+      camera.position.copy(c).add(new THREE.Vector3(0.8, 0.6, 0.8).normalize().multiplyScalar(s * 0.9));
+      camera.near = s / 1000; camera.far = s * 50; camera.updateProjectionMatrix();
+    }
+  }
+
+  /* ---------- load the three files ---------- */
+  const v = document.getElementById('v');
+  function getBuf(n) {
+    return fetch(n).then(r => { if (!r.ok) throw new Error(n + ' (HTTP ' + r.status + ')'); return r.arrayBuffer(); });
+  }
+  function getImg(n) {
+    return fetch(n).then(r => { if (!r.ok) throw new Error(n + ' (HTTP ' + r.status + ')'); return r.blob(); })
+      .then(b => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(b); }));
+  }
+  const warn = e => { console.warn('texture not loaded', e); return null; };
+  Promise.all([getBuf(NAME + '.rbxm'), getImg(NAME + '_diff.png').catch(warn), getImg(NAME + '_nmap.png').catch(warn)])
+    .then(r => { v.style.display = 'block'; makeViewer(v, parseRbxm(r[0]), r[1], r[2]); })
+    .catch(e => { console.error(e); v.textContent = 'Could not load ' + NAME + '.rbxm (' + e.message + ')'; });
+})();
+</script>
+</body>
+</html>
